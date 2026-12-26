@@ -51,6 +51,11 @@ Things to know:
   a `resolved` URL, including bundled dependencies, are also left out.
 - Tarballs are not compared with the lockfile's `integrity` values, and
   `engines.node` is not checked against a target Node version.
+- Existing files are skipped by name without checking their contents. Delete a
+  damaged or partial `.tgz` before rerunning.
+- `@a/b` and `a-b` at the same version share a file name, so only one is kept.
+- Use only lockfiles you trust: package names and versions from the lockfile are
+  passed to a shell command.
 - Tarballs keep their original lifecycle scripts and `publishConfig`. Pass
   `--sanitize-scripts` to the uploader to remove them.
 
@@ -548,6 +553,16 @@ References: [npm lockfile format](https://docs.npmjs.com/cli/v11/configuring-npm
 and [JFrog npm repository configuration](https://docs.jfrog.com/artifactory/docs/npm-repositories).
 
 ### Validation
+
+Test `download-tarballs.js` with Node.js, npm, and Python. The tests use local
+registries only:
+
+```bash
+python3 -B -m unittest discover -s npm/tests -p 'test_download_tarballs.py' -v
+```
+
+Tests reported as `expected failure` record checks that the legacy downloaders
+make and this script does not.
 
 The legacy HTTP downloader and Python uploader can be tested without npm:
 
