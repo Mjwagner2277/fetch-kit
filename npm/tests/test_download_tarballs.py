@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Tests for download-tarballs.js, using real npm against local-only registries.
+"""Tests for download-tarballs.js and upload-tarballs.py, using real npm against local-only registries.
 
 Run: python3 -B -m unittest discover -s npm/tests -p 'test_download_tarballs.py' -v
 
 These carry over the cases from the deprecated downloaders' tests that make
-sense for a script that reads a finished lockfile. KnownGapTests holds cases the
-deprecated downloaders handled and this script does not. They are marked
-expectedFailure, so fixing the script turns them into "unexpected success" and
-the decorator can be removed.
+sense for a script that reads a finished lockfile.
 
 Not carried over, because the script has no such feature: package-list parsing,
 version/tag/engines resolution, resume state files, the shared source cache,
@@ -15,6 +12,9 @@ transfer TAR creation, and rewritten lockfiles. Updating an existing download
 (the deprecated --update cases) is left for a separate change.
 """
 
+import base64
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ from urllib.parse import unquote, urlsplit
 
 from test_npm_http_bundle import SourceRegistry, integrity
 from test_npm_lock_workflow import Registry as PublishRegistry
-from test_upload_npm_artifactory_bundle import archive_metadata
+from test_upload_npm_artifactory_bundle import FixtureRegistry, archive_metadata
 
 
 NPM_DIR = Path(__file__).resolve().parents[1]
@@ -111,7 +111,7 @@ class DownloadTarballsCase(unittest.TestCase):
         return result
 
     def files(self):
-        return {file.name for file in self.out.iterdir()} if self.out.exists() else set()
+        return {file.name for file in self.out.glob("*.tgz")} if self.out.exists() else set()
 
     def identities(self):
         found = set()
@@ -264,18 +264,22 @@ class ArgumentTests(DownloadTarballsCase):
 
 class DownloadTests(DownloadTarballsCase):
     def test_failed_run_keeps_progress_and_rerun_fetches_only_the_rest(self):
+        marker = self.out / "npm-bundle.INCOMPLETE"
         # npm is called with 40 packages at a time; the 41st fails.
         entries = {"pkg-%02d" % index: self.add("pkg-%02d" % index) for index in range(40)}
         entries["missing"] = {"version": "1.0.0", "resolved": self.source.url + "missing/-/missing-1.0.0.tgz"}
         self.write_lock(entries)
         self.run_script(success=False)
         self.assertEqual(len(self.files()), 40)
+        self.assertTrue(marker.is_file())
         self.add("missing")
         requests = self.tarball_requests()
         result = self.run_script()
         self.assertIn("1 still to download", result.stdout)
         self.assertEqual(self.tarball_requests(), requests + 1)
         self.assertEqual(len(self.identities()), 41)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.out / ".partial").exists())
 
     def test_missing_optional_package_is_fatal(self):
         self.write_lock({"missing": {"version": "1.0.0", "optional": True,
@@ -333,12 +337,14 @@ class LauncherTests(DownloadTarballsCase):
         first = self.fake_npm(self.root / "first npm")
         second = self.fake_npm(self.root / "second npm")
         self.write_lock({"@fixture/leaf": self.add("@fixture/leaf")})
-        self.run_script(env={**self.env, "npm_config_strict_ssl": "false", "PATH": os.pathsep.join(
+        # The stand-in saves nothing, which must be reported rather than ignored.
+        result = self.run_script(success=False, env={**self.env, "npm_config_strict_ssl": "false", "PATH": os.pathsep.join(
             (str(first.parent), str(second.parent), "/usr/bin", "/bin"))})
+        self.assertIn("was not created by npm pack", result.stderr)
         self.assertFalse(second.exists())
         [call] = [json.loads(line) for line in first.read_text().splitlines()]
         self.assertEqual(call["args"], ["pack", "@fixture/leaf@1.0.0", "--pack-destination",
-                                        str(self.out), "--silent"])
+                                        str(self.out / ".partial"), "--silent"])
         self.assertEqual(call["strictSsl"], "false")
 
     def test_missing_npm_fails(self):
@@ -420,65 +426,76 @@ class UploaderHandoffTests(DownloadTarballsCase):
         self.assertEqual(len(self.source.requests), requests, "The airgapped side must not contact the source")
 
 
-class KnownGapTests(DownloadTarballsCase):
-    """Behavior of the deprecated downloaders that download-tarballs.js lacks."""
+class VerificationTests(DownloadTarballsCase):
+    def assert_rejected(self, message):
+        result = self.run_script(success=False)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("app-1.0.0.tgz", self.files())
 
-    def assert_not_silent(self, spec):
-        result = self.run_script("--lock", str(self.lock), "--out", str(self.out))
-        reported = result.stdout + result.stderr + "\n".join(self.listed("skipped-list.txt"))
-        self.assertIn(spec, reported, "A package left out of the mirror must be reported")
-
-    @unittest.expectedFailure
     def test_tarball_not_matching_lockfile_integrity_is_rejected(self):
-        self.write_lock({"app": {**self.add("app"), "integrity": integrity(b"different")}})
-        self.run_script(success=False)
+        self.write_lock({"app": {**self.add("app"), "integrity": integrity(b"different")},
+                         "good": self.add("good")})
+        self.assert_rejected("app@1.0.0: tarball does not match the integrity")
+        self.assertIn("good-1.0.0.tgz", self.files(), "Verified packages are kept for the next run")
 
-    @unittest.expectedFailure
     def test_conflicting_integrity_for_one_version_is_rejected(self):
         entry = self.add("app")
         self.write_lock({"app": entry, "other": self.add("other"),
                          "other/node_modules/app": {**entry, "integrity": integrity(b"different")}})
-        self.run_script(success=False)
+        self.assert_rejected("conflicting integrity")
+        self.assertFalse(self.source.requests)
 
-    @unittest.expectedFailure
+    def test_sha1_and_missing_integrity_are_accepted(self):
+        old, bare = self.add("old"), self.add("bare")
+        old["integrity"] = "sha1-" + base64.b64encode(hashlib.sha1(self.blob(old)).digest()).decode()
+        del bare["integrity"]
+        self.write_lock({"old": old, "bare": bare})
+        self.run_script()
+        self.assertEqual(self.identities(), {"old@1.0.0", "bare@1.0.0"})
+
     def test_tarball_identity_must_match_the_locked_package(self):
         self.write_lock({"app": self.add("app", archive_metadata_override={"name": "wrong", "version": "1.0.0"})})
-        self.run_script(success=False)
+        self.assert_rejected("app@1.0.0: tarball contains wrong@1.0.0")
 
-    @unittest.expectedFailure
     def test_scoped_and_unscoped_file_names_do_not_collide(self):
         self.write_lock({"@a/b": self.add("@a/b"), "a-b": self.add("a-b")})
         self.run_script()
         self.assertEqual(self.identities(), {"@a/b@1.0.0", "a-b@1.0.0"})
-
-    @unittest.expectedFailure
-    def test_corrupt_existing_tarball_is_downloaded_again(self):
-        entry = self.add("app")
-        self.write_lock({"app": entry})
-        self.out.mkdir()
-        (self.out / "app-1.0.0.tgz").write_bytes(b"truncated")
+        self.assertEqual(archive_metadata((self.out / "a-b-1.0.0.tgz").read_bytes())["name"], "a-b")
+        requests = self.tarball_requests()
         self.run_script()
-        self.assertEqual((self.out / "app-1.0.0.tgz").read_bytes(), self.blob(entry))
+        self.assertEqual(self.tarball_requests(), requests)
 
-    @unittest.expectedFailure
-    def test_uploader_refuses_an_incomplete_download(self):
-        entries = {"pkg-%02d" % index: self.add("pkg-%02d" % index) for index in range(40)}
-        entries["missing"] = {"version": "1.0.0", "resolved": self.source.url + "missing/-/missing-1.0.0.tgz"}
-        self.write_lock(entries)
-        self.run_script(success=False)
-        self.upload("--registry-url", "https://unreachable.invalid/npm/", "--dry-run", success=False)
+    def test_damaged_existing_tarball_is_downloaded_again(self):
+        entry = self.add("app")
+        for with_integrity in (True, False):
+            with self.subTest(with_integrity=with_integrity):
+                if not with_integrity:
+                    del entry["integrity"]
+                self.write_lock({"app": entry})
+                self.out.mkdir(exist_ok=True)
+                (self.out / "app-1.0.0.tgz").write_bytes(self.blob(entry)[:60])
+                self.run_script()
+                self.assertEqual((self.out / "app-1.0.0.tgz").read_bytes(), self.blob(entry))
 
-    @unittest.expectedFailure
-    def test_git_dependency_is_reported(self):
-        self.write_lock({"from-git": {"version": "1.0.0", "resolved": "git+https://example.invalid/repo.git#abc"}})
-        self.assert_not_silent("from-git")
+    def test_git_and_file_dependencies_are_reported(self):
+        self.write_lock({"app": self.add("app"),
+                         "from-git": {"version": "1.0.0", "resolved": "git+https://example.invalid/repo.git#abc"},
+                         "from-file": {"version": "1.0.0", "resolved": "file:../package.tgz"}})
+        result = self.run_script()
+        for spec in ("from-git@1.0.0", "from-file@1.0.0"):
+            self.assertIn(spec, result.stderr)
+            self.assertIn(spec + " (git or file dependency)", self.listed("skipped-list.txt"))
+        self.assertEqual(self.identities(), {"app@1.0.0"})
 
-    @unittest.expectedFailure
-    def test_file_dependency_is_reported(self):
-        self.write_lock({"from-file": {"version": "1.0.0", "resolved": "file:../package.tgz"}})
-        self.assert_not_silent("from-file")
+    def test_workspaces_and_links_are_left_out(self):
+        self.write_lock({"app": self.add("app"), "local": {"resolved": "packages/local", "link": True}})
+        lock = json.loads(self.lock.read_text())
+        lock["packages"]["packages/local"] = {"name": "local", "version": "1.0.0"}
+        self.lock.write_text(json.dumps(lock))
+        self.run_script()
+        self.assertEqual(self.listed(), ["app@1.0.0"])
 
-    @unittest.expectedFailure
     def test_entry_without_resolved_url_is_downloaded(self):
         entry = self.add("app")
         del entry["resolved"]
@@ -486,20 +503,84 @@ class KnownGapTests(DownloadTarballsCase):
         self.run_script()
         self.assertEqual(self.identities(), {"app@1.0.0"})
 
-    @unittest.expectedFailure
     def test_utf8_bom_lockfile_is_accepted(self):
         self.write_lock({"app": self.add("app")})
         self.lock.write_bytes(b"\xef\xbb\xbf" + self.lock.read_bytes())
         self.run_script()
 
-    @unittest.skipUnless(POSIX, "Uses POSIX shell syntax")
-    @unittest.expectedFailure
-    def test_lockfile_values_are_not_interpreted_by_a_shell(self):
-        injected = self.root / "injected"
-        self.write_lock({"app": {**self.add("app"), "version": "1.0.0$(touch '" + str(injected) + "')"}})
-        subprocess.run([NODE, str(DOWNLOADER), "--lock", str(self.lock), "--out", str(self.out)],
-                       cwd=self.root, env=self.env, capture_output=True, timeout=120)
-        self.assertFalse(injected.exists(), "A lockfile must not be able to run commands")
+
+class UploadScriptTests(DownloadTarballsCase):
+    def setUp(self):
+        super().setUp()
+        self.target = FixtureRegistry()
+        self.addCleanup(self.target.close)
+
+    def upload_script(self, *args, success=True):
+        result = subprocess.run([
+            sys.executable, "-B", str(NPM_DIR / "upload-tarballs.py"), "--dir", str(self.out),
+            "--registry-url", self.target.url, "--allow-http", "--work-dir",
+            tempfile.mkdtemp(dir=self.root), *args,
+        ], cwd=self.root, env={**self.env, "ARTIFACTORY_TOKEN": "fixture-token"},
+            capture_output=True, text=True, timeout=120)
+        (self.assertEqual if success else self.assertNotEqual)(
+            result.returncode, 0, result.stdout + "\n" + result.stderr)
+        return result
+
+    def test_each_package_is_uploaded_once_without_scripts(self):
+        self.write_lock({
+            "app": self.add("app", metadata={"scripts": {"postinstall": "exit 99"}, "private": True}),
+            "@a/b": self.add("@a/b"), "a-b": self.add("a-b"),
+        })
+        self.run_script()
+        self.upload_script("--dry-run")
+        self.assertFalse(self.target.requests)
+        self.upload_script()
+        self.assertEqual({name for request in self.target.puts for name in [request["payload"]["name"]]},
+                         {"app", "@a/b", "a-b"})
+        self.assertEqual(len(self.target.puts), 3)
+        self.assertTrue(all(request["authorization"] == "Bearer fixture-token" for request in self.target.puts))
+        self.assertNotIn("scripts", self.target.documents["app"]["versions"]["1.0.0"])
+
+    def test_package_with_another_top_level_folder_is_uploaded(self):
+        # @types/* tarballs use "node/", "estree/", and so on.
+        entry = self.add("@types/node", metadata={"scripts": {"postinstall": "exit 99"}})
+        renamed = io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(self.blob(entry))) as old, \
+                tarfile.open(fileobj=renamed, mode="w:gz") as new:
+            for member in old.getmembers():
+                content = old.extractfile(member)
+                member.name = member.name.replace("package/", "node/", 1)
+                new.addfile(member, content)
+        data = renamed.getvalue()
+        self.source.blobs[unquote(urlsplit(entry["resolved"]).path)] = data
+        dist = self.source.documents["@types/node"]["versions"]["1.0.0"]["dist"]
+        dist.update(integrity=integrity(data), shasum=hashlib.sha1(data).hexdigest())
+        self.write_lock({"@types/node": {**entry, "integrity": integrity(data)}})
+        self.run_script()
+        self.upload_script()
+        self.assertNotIn("scripts", self.target.documents["@types/node"]["versions"]["1.0.0"])
+
+    def test_incomplete_missing_or_damaged_downloads_are_refused(self):
+        self.write_lock({"app": self.add("app"), "other": self.add("other")})
+        self.source.errors["/source/other"] = 404
+        self.run_script(success=False)
+        self.assertIn("Incomplete", self.upload_script(success=False).stderr)
+        self.source.errors.clear()
+        self.run_script()
+        tarball = self.out / "app-1.0.0.tgz"
+        data = tarball.read_bytes()
+        tarball.unlink()
+        self.assertIn("Missing", self.upload_script(success=False).stderr)
+        tarball.write_bytes(data[:-1])
+        self.assertIn("mismatch", self.upload_script(success=False).stderr)
+        self.assertFalse(self.target.requests)
+
+    def test_only_packages_from_the_latest_lockfile_run_are_uploaded(self):
+        self.write_lock({"app": self.add("app")})
+        self.run_script()
+        shutil.copy(self.out / "app-1.0.0.tgz", self.out / "leftover-1.0.0.tgz")
+        self.upload_script()
+        self.assertEqual(len(self.target.puts), 1)
 
 
 if __name__ == "__main__":

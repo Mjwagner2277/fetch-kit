@@ -1,12 +1,14 @@
 # npm Artifactory Transfer
 
 `download-tarballs.js` downloads the packages recorded in a `package-lock.json`
-as `.tgz` files on a connected machine. `upload-npm-artifactory-bundle.py` then
-publishes that directory to Artifactory from the airgapped side.
+as `.tgz` files on a connected machine. `upload-tarballs.py` then uploads
+them to Artifactory from the airgapped side.
 
-The uploader needs Python 3.9+ standard library only, without npm, Node.js, jq,
-Bash, external tar, or pip packages. It accepts a directory of npm package
-tarballs, or a transfer tar or extracted bundle from the legacy downloaders.
+`upload-tarballs.py` runs `upload-npm-artifactory-bundle.py`. Both need only
+Python 3.9+ and its standard library, without npm, Node.js, jq, Bash, external
+tar, or pip packages. `upload-npm-artifactory-bundle.py` can also be used directly
+with any directory of npm tarballs, or with a transfer tar or extracted bundle
+from the legacy downloaders.
 
 ## Download packages from a lockfile
 
@@ -39,28 +41,51 @@ The script writes `package-list.txt` (packages to mirror) and `skipped-list.txt`
 (packages for other platforms) next to the lockfile, replacing earlier copies.
 It runs `npm pack`, so your npm registry, proxy, and certificate settings apply.
 
-If a run fails, fix the cause and run the same command again; files already in
-`--out` are skipped. Transfer the directory only after the script prints `Done.`,
-because there is no marker file for an incomplete download.
+Each tarball is checked against the lockfile's `integrity` value, when it has
+one, and against the package name and version. The script also writes
+`packages.json`, which lists the verified files, to the output directory.
+
+If a run fails, fix the cause and run the same command again. Files already in
+`--out` are checked and skipped, and damaged ones are downloaded again. Until a
+run succeeds, the directory contains `npm-bundle.INCOMPLETE` and the uploader
+refuses it.
 
 Things to know:
 
 - The target is Linux x64 glibc. To change it, edit `TARGET` in the script.
 - The lockfile must have a `packages` section (npm 7 or newer).
-- Git and local-file dependencies are not downloaded or listed. Entries without
-  a `resolved` URL, including bundled dependencies, are also left out.
-- Tarballs are not compared with the lockfile's `integrity` values, and
-  `engines.node` is not checked against a target Node version.
-- Existing files are skipped by name without checking their contents. Delete a
-  damaged or partial `.tgz` before rerunning.
-- `@a/b` and `a-b` at the same version share a file name, so only one is kept.
+- Git and local-file dependencies are not downloaded. The script warns about them
+  and adds them to `skipped-list.txt`. Workspace links are left out.
+- `engines.node` is not checked against a target Node version.
+- `@a/b` and `a-b` at the same version share npm's file name, so the scoped one is
+  saved with a short suffix.
 - Use only lockfiles you trust: package names and versions from the lockfile are
   passed to a shell command.
-- Tarballs keep their original lifecycle scripts and `publishConfig`. Pass
-  `--sanitize-scripts` to the uploader to remove them.
+- Tarballs keep their original lifecycle scripts. `upload-tarballs.py` removes them
+  from the uploaded copies.
 
-Transfer the output directory and `upload-npm-artifactory-bundle.py`, then follow
-[Upload a directory of npm packages](#upload-a-directory-of-npm-packages).
+## Upload the downloaded packages
+
+Transfer the output directory, `upload-tarballs.py`, and
+`upload-npm-artifactory-bundle.py` to the airgapped machine. Keep the two scripts
+in the same folder, then run:
+
+```bash
+export ARTIFACTORY_TOKEN='your-access-token'
+python3 upload-tarballs.py \
+  --dir ./npm-tarballs \
+  --registry-url "https://art.example.com/artifactory/api/npm/npm-local/"
+```
+
+Every file listed in `packages.json` is checked before the first upload, so a
+missing or damaged file stops the run. Packages are then uploaded one at a time.
+Versions already in the repository with identical content are skipped, and
+`latest` is set as described in
+[Sequential uploads and the `latest` tag](#sequential-uploads-and-the-latest-tag).
+
+Add `--dry-run` to check everything without contacting Artifactory. Other
+options of `upload-npm-artifactory-bundle.py`, such as `--ca-file` and
+`--work-dir`, also work.
 
 ## Package list and target Node version, without npm
 
@@ -554,15 +579,12 @@ and [JFrog npm repository configuration](https://docs.jfrog.com/artifactory/docs
 
 ### Validation
 
-Test `download-tarballs.js` with Node.js, npm, and Python. The tests use local
+Test `download-tarballs.js` and `upload-tarballs.py` with Node.js, npm, and Python. The tests use local
 registries only:
 
 ```bash
 python3 -B -m unittest discover -s npm/tests -p 'test_download_tarballs.py' -v
 ```
-
-Tests reported as `expected failure` record checks that the legacy downloaders
-make and this script does not.
 
 The legacy HTTP downloader and Python uploader can be tested without npm:
 

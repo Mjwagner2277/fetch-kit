@@ -40,8 +40,8 @@ Use `download-tarballs.js` with a `package-lock.json` to download every locked
 registry package that can install on the target platform (Linux x64 glibc by
 default). It uses `npm pack`, so Node.js and npm are required on the connected
 machine and existing npm registry, proxy, and certificate settings apply.
-The Python publisher needs only Python's standard library on the airgapped side
-and accepts the resulting directory of npm tarballs. The earlier HTTP-only,
+On the airgapped side, `upload-tarballs.py` uploads the resulting directory to
+Artifactory using only Python's standard library. The earlier HTTP-only,
 npm CLI, and PowerShell downloaders are under `npm/soon-to-be-deprecated/`.
 
 ## RPM

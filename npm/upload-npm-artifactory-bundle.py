@@ -124,14 +124,18 @@ def checked_members(archive, max_bytes, package=False):
     seen = set()
     total = 0
     members = []
+    root = None
     for member in archive:
         # A leading './' directory is common in tar output and contains no data.
         if member.isdir() and member.name.rstrip("/") in (".", ""):
             continue
         path = member_path(member.name)
         canonical = str(path)
-        if package and path.parts[0] != "package":
-            raise BundleError("Package tarball member is outside package/: " + canonical)
+        # npm ignores the top-level folder's name; @types/* packages, for
+        # example, do not call it "package".
+        root = root or path.parts[0]
+        if package and path.parts[0] != root:
+            raise BundleError("Package tarball member is outside " + root + "/: " + canonical)
         if not (member.isdir() or member.isfile()):
             raise BundleError("Archive links and special files are not supported: " + canonical)
         if canonical in seen:
@@ -270,10 +274,11 @@ def inspect_package(source, entry, sanitize, max_bytes, output):
     try:
         with tarfile.open(source, "r:gz") as archive:
             members = checked_members(archive, max_bytes, package=True)
+            root = members[0][1].parts[0] if members else "package"
             for member, path in members:
                 # Examples and tests may contain intentionally invalid JSON;
                 # only installed package manifests participate in lifecycles.
-                is_manifest = re.fullmatch(r"package/(?:node_modules/(?:@[^/]+/)?[^/]+/)*package\.json", str(path))
+                is_manifest = re.fullmatch(re.escape(root) + r"/(?:node_modules/(?:@[^/]+/)?[^/]+/)*package\.json", str(path))
                 if member.isfile() and is_manifest:
                     if member.size > 16 * 1024 * 1024:
                         raise BundleError("package.json exceeds 16 MiB")
@@ -290,10 +295,10 @@ def inspect_package(source, entry, sanitize, max_bytes, output):
                             del metadata[field]
                         replacements[member.name] = (json.dumps(metadata, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
                         removed.append({"path": str(path), "fields": fields})
-                    if str(path) == "package/package.json":
+                    if str(path) == root + "/package.json":
                         package_json = metadata
             if package_json is None:
-                raise BundleError("Tarball lacks package/package.json: " + label)
+                raise BundleError("Tarball lacks a top-level package.json: " + label)
             validate_identity(package_json.get("name"), package_json.get("version"))
             if entry is not None and (package_json.get("name"), package_json.get("version")) != (entry["name"], entry["version"]):
                 raise BundleError("Tarball package identity mismatch for " + entry["name"] + "@" + entry["version"])
