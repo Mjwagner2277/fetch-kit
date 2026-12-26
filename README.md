@@ -13,7 +13,7 @@ container CLIs.
   toolchain.
 - `iso/` - ISO-9660/Joliet short-hash file manifests and visible RPM metadata
   without mounting the ISO.
-- `npm/` - HTTP-only JavaScript downloader and a Python standard-library Artifactory
+- `npm/` - Lockfile-based npm tarball downloader and a Python standard-library Artifactory
   publisher for transferring npm packages into an airgapped environment.
 - `grype/` - Grype vulnerability database retrieval without invoking Grype.
 - `podman/` - Python OCI image list retrieval, air-gap transfer bundles, and a
@@ -36,14 +36,13 @@ See [rust/README.md](rust/README.md) for examples and limitations.
 ## npm
 
 See [npm/README.md](npm/README.md) for examples and limitations.
-Use `download-npm-http-bundle.js` with a package list and a target Node version
-to retrieve the full selected registry dependency graph over HTTP, sanitize
-lifecycle scripts, and create a transfer archive. The target Node version may
-be newer than the connected machine's runtime. No npm CLI is required.
-The Python publisher needs only Python's standard library on the airgapped side
-and accepts either the bundle or a directory of npm tarballs. The earlier npm
-CLI downloader and Bash publisher remain available; the original HTTP-only
-PowerShell implementation is under `npm/soon-to-be-deprecated/`.
+Use `download-tarballs.js` with a `package-lock.json` to download every locked
+registry package that can install on the target platform (Linux x64 glibc by
+default). It uses `npm pack`, so Node.js and npm are required on the connected
+machine and existing npm registry, proxy, and certificate settings apply.
+On the airgapped side, `upload-tarballs.py` uploads the resulting directory to
+Artifactory using only Python's standard library. The earlier HTTP-only,
+npm CLI, and PowerShell downloaders are under `npm/soon-to-be-deprecated/`.
 
 ## RPM
 

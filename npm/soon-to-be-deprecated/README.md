@@ -14,11 +14,19 @@ npm's `npm-cli.js` and runs it through Node to avoid `spawnSync npm ENOENT`.
 For custom installations, pass `--npm-bin` with the full path to `npm-cli.js`.
 See the [npm workflow guide](../README.md) for the remaining options.
 
+## HTTP-only package-list downloader
+
+`download-npm-http-bundle.js` was replaced as the default by
+[`../download-tarballs.js`](../download-tarballs.js), which downloads from a
+lockfile using `npm pack`. It is retained here for package-list input and for
+machines without npm. It loads `../lib/`, `../vendor/`, and
+`../upload-npm-artifactory-bundle.py`, so keep the `npm/` directory layout.
+
 ## PowerShell npm package retrieval
 
-For the maintained **HTTP-only package-list + target Node version** workflow,
-use [`../download-npm-http-bundle.js`](../download-npm-http-bundle.js) and the
-[current usage guide](../README.md#package-list-and-target-node-version-without-npm).
+For the **HTTP-only package-list + target Node version** workflow, use
+[`download-npm-http-bundle.js`](download-npm-http-bundle.js) and its
+[usage guide](../README.md#package-list-and-target-node-version-without-npm).
 It follows the recursive retrieval approach below without invoking npm, adds
 target compatibility checks and archive sanitization, and produces a bundle
 for the standard-library Python publisher. This older PowerShell script remains

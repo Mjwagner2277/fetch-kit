@@ -1,19 +1,98 @@
-# npm Artifactory Transfer Bundles
+# npm Artifactory Transfer
 
-`download-npm-http-bundle.js` resolves a package list for a selected Node version,
-downloads packages through registry HTTP APIs, sanitizes their archives, and
-builds a bundle for airgapped Artifactory publication. It does not invoke npm,
-npx, package lifecycle scripts, or external tar utilities.
+`download-tarballs.js` downloads the packages recorded in a `package-lock.json`
+as `.tgz` files on a connected machine. `upload-tarballs.py` then uploads
+them to Artifactory from the airgapped side.
 
-The downloader produces one transfer tar per run. The recommended airgapped
-uploader is `upload-npm-artifactory-bundle.py`: Python 3.9+ standard library only,
-without npm, Node.js, jq, Bash, external tar, or pip packages. It accepts a
-directory of npm package tarballs, a transfer tar, or an extracted bundle
-directory. The HTTP downloader includes a copy of the uploader in each bundle.
+`upload-tarballs.py` runs `upload-npm-artifactory-bundle.py`. Both need only
+Python 3.9+ and its standard library, without npm, Node.js, jq, Bash, external
+tar, or pip packages. `upload-npm-artifactory-bundle.py` can also be used directly
+with any directory of npm tarballs, or with a transfer tar or extracted bundle
+from the legacy downloaders.
+
+## Download packages from a lockfile
+
+The connected machine needs Node.js and npm 7 or newer. The script is a single
+file with no other dependencies. Point `--lock` at a lockfile or the folder
+containing it:
+
+```bash
+node npm/download-tarballs.js \
+  --lock /path/to/project/package-lock.json \
+  --out ./npm-tarballs
+```
+
+On Windows PowerShell:
+
+```powershell
+node .\npm\download-tarballs.js --lock C:\npm-mirror\package-lock.json --out D:\npm-tarballs
+```
+
+`--lock` defaults to `./package-lock.json` and `--out` to `./tarballs`. If you
+have a list of packages rather than a project, generate a lockfile first:
+
+```bash
+mkdir npm-mirror && cd npm-mirror
+npm init -y
+npm install --package-lock-only --ignore-scripts react@18.2.0 lodash@4.17.21
+```
+
+The script writes `package-list.txt` (packages to mirror) and `skipped-list.txt`
+(packages for other platforms) next to the lockfile, replacing earlier copies.
+It runs `npm pack`, so your npm registry, proxy, and certificate settings apply.
+
+Each tarball is checked against the lockfile's `integrity` value, when it has
+one, and against the package name and version. The script also writes
+`packages.json`, which lists the verified files, to the output directory.
+
+If a run fails, fix the cause and run the same command again. Files already in
+`--out` are checked and skipped, and damaged ones are downloaded again. Until a
+run succeeds, the directory contains `npm-bundle.INCOMPLETE` and the uploader
+refuses it.
+
+Things to know:
+
+- The target is Linux x64 glibc. To change it, edit `TARGET` in the script.
+- The lockfile must have a `packages` section (npm 7 or newer).
+- Git and local-file dependencies are not downloaded. The script warns about them
+  and adds them to `skipped-list.txt`. Workspace links are left out.
+- `engines.node` is not checked against a target Node version.
+- `@a/b` and `a-b` at the same version share npm's file name, so the scoped one is
+  saved with a short suffix.
+- Use only lockfiles you trust: package names and versions from the lockfile are
+  passed to a shell command.
+- Tarballs keep their original lifecycle scripts. `upload-tarballs.py` removes them
+  from the uploaded copies.
+
+## Upload the downloaded packages
+
+Transfer the output directory, `upload-tarballs.py`, and
+`upload-npm-artifactory-bundle.py` to the airgapped machine. Keep the two scripts
+in the same folder, then run:
+
+```bash
+export ARTIFACTORY_TOKEN='your-access-token'
+python3 upload-tarballs.py \
+  --dir ./npm-tarballs \
+  --registry-url "https://art.example.com/artifactory/api/npm/npm-local/"
+```
+
+Every file listed in `packages.json` is checked before the first upload, so a
+missing or damaged file stops the run. Packages are then uploaded one at a time.
+Versions already in the repository with identical content are skipped, and
+`latest` is set as described in
+[Sequential uploads and the `latest` tag](#sequential-uploads-and-the-latest-tag).
+
+Add `--dry-run` to check everything without contacting Artifactory. Other
+options of `upload-npm-artifactory-bundle.py`, such as `--ca-file` and
+`--work-dir`, also work.
 
 ## Package list and target Node version, without npm
 
-This is the current replacement for the HTTP-only retrieval workflow in
+This legacy downloader, `soon-to-be-deprecated/download-npm-http-bundle.js`,
+does not need the npm CLI. For new work, use `download-tarballs.js` above.
+
+It replaced the HTTP-only retrieval workflow in
 `soon-to-be-deprecated/Get-NpmPackage.ps1`. It keeps the recursive registry
 retrieval model and adds target-Node checks on every selected dependency,
 connected-side sanitization, and the standard Python-publisher bundle format.
@@ -30,7 +109,7 @@ lodash@4.17.21
 On the connected machine:
 
 ```bash
-node npm/download-npm-http-bundle.js \
+node npm/soon-to-be-deprecated/download-npm-http-bundle.js \
   --node-version 24.0.0 \
   --target-os linux \
   --target-arch x64 \
@@ -59,7 +138,7 @@ installing npm does not establish target compatibility. See
 On Windows PowerShell, run the same workflow as one command:
 
 ```powershell
-node .\npm\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --packages-file .\packages.txt --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle.tar
+node .\npm\soon-to-be-deprecated\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --packages-file .\packages.txt --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle.tar
 ```
 
 The target platform flags describe the airgapped destination, independently of
@@ -69,11 +148,11 @@ spaces. Transfer archive creation also supports drives without hard links,
 such as FAT/exFAT media, and refuses to replace an existing archive.
 
 The reported Windows `spawnSync npm ENOENT` came from the earlier npm CLI
-downloader, now under `soon-to-be-deprecated/`. Its launcher fix runs npm's
+downloader, `download-npm-artifactory-bundle.js`. Its launcher fix runs npm's
 `npm-cli.js` through Node; the HTTP command above does not launch npm at all.
-Copy `download-npm-http-bundle.js`, `lib/`, `vendor/`, and
-`upload-npm-artifactory-bundle.py` together when distributing just the current
-tool. No files from `soon-to-be-deprecated/` are needed.
+When distributing just this tool, copy
+`soon-to-be-deprecated/download-npm-http-bundle.js`, `lib/`, `vendor/`, and
+`upload-npm-artifactory-bundle.py`, keeping the same directory layout.
 
 Start with a new output directory and transfer tar path. The downloader creates
 `--output-dir` immediately and saves each verified, sanitized package there
@@ -102,7 +181,7 @@ while their original downloads remain cached. Run one downloader per output
 directory at a time.
 
 ```powershell
-node .\npm\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --packages-file .\packages.txt --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle.tar --resume
+node .\npm\soon-to-be-deprecated\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --packages-file .\packages.txt --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle.tar --resume
 ```
 
 Use `--cache-dir PATH` to choose another persistent cache location outside the
@@ -121,7 +200,7 @@ additions or an expanded package list; saved root requests are retained and
 duplicates are ignored. For example, after creating `npm-node24-bundle` above:
 
 ```powershell
-node .\npm\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --package axios --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle-v2.tar --update
+node .\npm\soon-to-be-deprecated\download-npm-http-bundle.js --node-version 24.0.0 --target-os linux --target-arch x64 --target-libc glibc --package axios --output-dir .\npm-node24-bundle --tar-file .\npm-node24-bundle-v2.tar --update
 ```
 
 `download-state.json` is saved as each source archive is verified. It records the
@@ -296,7 +375,8 @@ the input directory are scanned like any other package archives.
 ## Existing npm CLI lockfile workflow (optional)
 
 This older JavaScript entry point requires the npm CLI on the connected machine.
-Use the HTTP package-list workflow above when npm is unavailable.
+Use `download-tarballs.js` above for new work, or the legacy HTTP package-list
+workflow when npm is unavailable.
 
 Use the project's **`package-lock.json`** (or npm shrinkwrap in the same format).
 There is no need to copy an installed `node_modules` directory. The lockfile
@@ -499,7 +579,14 @@ and [JFrog npm repository configuration](https://docs.jfrog.com/artifactory/docs
 
 ### Validation
 
-The HTTP downloader and Python uploader can be tested without npm:
+Test `download-tarballs.js` and `upload-tarballs.py` with Node.js, npm, and Python. The tests use local
+registries only:
+
+```bash
+python3 -B -m unittest discover -s npm/tests -p 'test_download_tarballs.py' -v
+```
+
+The legacy HTTP downloader and Python uploader can be tested without npm:
 
 ```bash
 python3 -B npm/tests/test_npm_http_bundle.py
@@ -532,8 +619,8 @@ with your repository and credentials.
 
 ## Existing npm CLI package-list workflow (optional)
 
-This earlier downloader requires the npm CLI. Use the HTTP-only workflow at the
-top of this document when npm is unavailable.
+This earlier downloader requires the npm CLI. Use the legacy
+HTTP-only workflow above when npm is unavailable.
 
 Download the latest compatible versions for a target Node.js version:
 
