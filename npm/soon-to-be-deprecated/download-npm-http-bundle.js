@@ -11,12 +11,12 @@ const https = require('https');
 const tls = require('tls');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const semver = require('./vendor/semver');
+const semver = require('../vendor/semver');
 const {
   readPackagesFile, sanitizeTarballForAirgapPublish, validatePackageTarball,
   readTarRecords, verifyOriginalIntegrity, hashFile, safeTarballName,
   encodeTarRecord
-} = require('./lib/package-archives.js');
+} = require('../lib/package-archives.js');
 
 const RESOLUTION_MODEL = 'Registry dependency closure for offline publishing; not an npm installation tree or peer-placement plan.';
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -42,7 +42,7 @@ function isWithinDirectory(directory, candidate, pathApi = path) {
 }
 
 function help() {
-  return `Usage: node download-npm-http-bundle.js --node-version VERSION [options] [package@range ...]
+  return `Usage: node npm/soon-to-be-deprecated/download-npm-http-bundle.js --node-version VERSION [options] [package@range ...]
 
 Download, resolve, verify, and sanitize npm packages using HTTP and Node builtins.
 The local Node runtime may be older than the target. No npm CLI is required.
@@ -861,7 +861,7 @@ async function buildBundle(options, stage, state) {
     rootPackages: roots, outputDir: options.outputDir, transferTarFile: options.tarFile
   };
   json(path.join(stage, 'summary.json'), summary);
-  fs.copyFileSync(path.join(__dirname, 'upload-npm-artifactory-bundle.py'), path.join(stage, 'upload-npm-artifactory-bundle.py'));
+  fs.copyFileSync(path.join(__dirname, '..', 'upload-npm-artifactory-bundle.py'), path.join(stage, 'upload-npm-artifactory-bundle.py'));
   fs.writeFileSync(path.join(stage, 'README.txt'), `HTTP-only npm offline publishing bundle\n\n${RESOLUTION_MODEL}\n\nAll included registry packages passed source digest and archive identity verification.\nPackage scripts, private, publishConfig, and devDependencies were removed from copies.\nRuntime, peer, and optional ranges remain. Dependency tags are pinned to selected\nexact versions (aliases preserved); packages.json records normalizedDependencyTags.\nReview summary.json omissions and offlineWarnings, especially native modules and\nassets formerly downloaded by hooks.\n\nPublish with Python 3 standard library (no npm required):\n  python3 upload-npm-artifactory-bundle.py --bundle-dir . --registry-url https://art.example.com/artifactory/api/npm/npm-local/ --work-dir ../npm-upload\nSet ARTIFACTORY_TOKEN in the airgapped environment. The uploader publishes serially\nand reconciles latest tags. Read --help for authentication and latest-tag policies.\n\nThis is a publishing closure, not a generated installation lockfile. Install your\nprojects against the destination registry with their own compatible package inputs.\nSelected roots may contain multiple versions of the same name. No package-lock.json\nor combined package.json is fabricated. See dependency-graph.json for each edge.\n`);
   return summary;
 }

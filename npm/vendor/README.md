@@ -4,9 +4,10 @@
 version 7.8.5. Its ISC license is included at `semver/LICENSE`.
 Upstream: https://github.com/npm/node-semver.
 
-The HTTP-only downloader uses this local copy to resolve npm version ranges and
+The legacy HTTP-only downloader
+(`../soon-to-be-deprecated/download-npm-http-bundle.js`) uses this local copy to resolve npm version ranges and
 check the requested Node version without installing dependencies or calling npm.
-Keep this directory beside the downloader when copying the connected-side tool.
+Keep the `npm/` directory layout when copying that tool.
 No vendor lifecycle scripts are executed.
 
 `semver-provenance.json` records the source version and SHA-256 of each copied

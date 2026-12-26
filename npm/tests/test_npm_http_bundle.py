@@ -26,7 +26,7 @@ from test_upload_npm_artifactory_bundle import FixtureRegistry, archive_metadata
 
 
 NPM_DIR = Path(__file__).resolve().parents[1]
-DOWNLOADER = NPM_DIR / "download-npm-http-bundle.js"
+DOWNLOADER = NPM_DIR / "soon-to-be-deprecated" / "download-npm-http-bundle.js"
 UPLOADER = NPM_DIR / "upload-npm-artifactory-bundle.py"
 NODE = shutil.which("node")
 
@@ -974,15 +974,16 @@ for (const [directory, candidate, expected] of JSON.parse(process.argv[2])) {
         self.assertTrue(all(request["authorization"] is None for request in external.requests))
 
     def test_http_bundle_publishes_offline_without_lock_or_npm_and_sets_latest(self):
-        # The supported current workflow must be independently portable. A
-        # legacy CLI downloader or checkout-level dependency cannot hide here.
+        # The legacy HTTP workflow must stay independently portable. The npm
+        # CLI downloader or a checkout-level dependency cannot hide here.
         standalone = self.root / "standalone downloader with spaces"
         standalone.mkdir()
-        for filename in (DOWNLOADER.name, UPLOADER.name):
-            shutil.copy2(NPM_DIR / filename, standalone / filename)
+        self.downloader = standalone / DOWNLOADER.relative_to(NPM_DIR)
+        self.downloader.parent.mkdir()
+        shutil.copy2(DOWNLOADER, self.downloader)
+        shutil.copy2(UPLOADER, standalone / UPLOADER.name)
         for directory in ("lib", "vendor"):
             shutil.copytree(NPM_DIR / directory, standalone / directory)
-        self.downloader = standalone / DOWNLOADER.name
         self.source.add("@fixture/versions", "2.0.0", {"scripts": {"prepublishOnly": "exit 99"}})
         self.source.add("@fixture/versions", "1.0.0", {"scripts": {"prepublish": "exit 99", "postinstall": "exit 99"}})
         self.download(["@fixture/versions@2.0.0", "@fixture/versions@1.0.0"], windows_list=True)
